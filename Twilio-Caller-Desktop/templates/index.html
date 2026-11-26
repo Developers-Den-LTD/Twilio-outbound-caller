@@ -3,265 +3,1245 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Twilio Outbound Caller</title>
+    <title>Twilio Softphone (Inbound & Outbound)</title>
     <script src="https://cdn.tailwindcss.com"></script>
-    <!-- Twilio Voice SDK v2 (via jsDelivr) -->
+    <!-- Twilio Voice SDK v2 -->
     <script src="https://cdn.jsdelivr.net/npm/@twilio/voice-sdk/dist/twilio.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/axios/dist/axios.min.js"></script>
     <style>
-        .dial-btn { @apply w-16 h-16 rounded-full bg-gray-200 hover:bg-gray-300 flex items-center justify-center text-xl font-bold transition-colors; }
-        .dial-btn:active { @apply bg-gray-400; }
+        .dial-btn {
+            @apply w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-gray-800 hover:bg-gray-700 active:bg-gray-600 border border-gray-700/80 flex flex-col items-center justify-center transition-all duration-150 transform active:scale-95 shadow-sm;
+        }
+        .mode-btn-active {
+            @apply bg-blue-600 text-white shadow-md shadow-blue-600/30 font-bold;
+        }
+        .mode-btn-inactive {
+            @apply text-gray-400 hover:text-gray-200 hover:bg-gray-800/80 font-medium;
+        }
+        @keyframes pulse-ring {
+            0% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.7); }
+            70% { transform: scale(1); box-shadow: 0 0 0 20px rgba(34, 197, 94, 0); }
+            100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); }
+        }
+        .ringing-pulse {
+            animation: pulse-ring 1.8s infinite;
+        }
     </style>
 </head>
-<body class="bg-gray-900 h-screen flex items-center justify-center font-sans text-white">
+<body class="bg-gray-950 min-h-screen flex items-center justify-center p-3 sm:p-6 font-sans text-white antialiased selection:bg-blue-600 selection:text-white">
 
-    <div id="app" class="w-full max-w-md bg-gray-800 p-8 rounded-2xl shadow-2xl border border-gray-700">
-        <h1 class="text-3xl font-bold mb-8 text-center bg-clip-text text-transparent bg-gradient-to-r from-blue-400 to-purple-500">Twilio Caller</h1>
+    <!-- Main Container -->
+    <div id="app" class="w-full max-w-xl bg-gray-900 border border-gray-800 rounded-3xl shadow-2xl overflow-hidden relative">
 
-        <!-- Login View -->
-        <div id="login-view" class="space-y-4">
-            <form onsubmit="event.preventDefault(); login();">
+        <!-- Top Header Bar -->
+        <header class="p-5 border-b border-gray-800/80 bg-gray-900/80 backdrop-blur-md flex items-center justify-between">
+            <div class="flex items-center gap-3">
+                <div class="w-10 h-10 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center text-xl shadow-lg shadow-blue-500/20">
+                    📞
+                </div>
                 <div>
-                    <label class="block text-sm font-medium mb-1 text-gray-300">Account SID</label>
-                    <input type="text" id="sid" class="w-full p-3 rounded bg-gray-700 border border-gray-600 focus:border-blue-500 focus:outline-none text-white transition-all" placeholder="AC..." autocomplete="username">
+                    <h1 class="text-lg font-bold bg-clip-text text-transparent bg-gradient-to-r from-white via-gray-100 to-gray-400">
+                        Twilio Softphone
+                    </h1>
+                    <div class="flex items-center gap-2 text-xs">
+                        <span id="header-status-dot" class="w-2 h-2 rounded-full bg-gray-500 inline-block"></span>
+                        <span id="header-status-text" class="text-gray-400">Not Connected</span>
+                    </div>
                 </div>
-                <div class="mt-4">
-                    <label class="block text-sm font-medium mb-1 text-gray-300">Auth Token</label>
-                    <input type="password" id="token" class="w-full p-3 rounded bg-gray-700 border border-gray-600 focus:border-blue-500 focus:outline-none text-white transition-all" placeholder="Enter Token" autocomplete="current-password">
+            </div>
+
+            <!-- Header Quick Actions (Logged In Only) -->
+            <div id="header-actions" class="hidden flex items-center gap-2">
+                <button onclick="requestNotificationPermission()" id="notify-perm-btn" title="Enable Desktop Notifications for Incoming Calls" class="p-2 rounded-xl bg-gray-800 hover:bg-gray-700 text-gray-300 hover:text-white text-xs flex items-center gap-1 border border-gray-700/60 transition">
+                    🔔 <span class="hidden sm:inline">Alerts</span>
+                </button>
+                <button onclick="logout()" title="Sign Out" class="p-2 rounded-xl bg-gray-800 hover:bg-red-900/50 hover:text-red-400 text-gray-400 text-xs flex items-center gap-1 border border-gray-700/60 transition">
+                    🚪 <span class="hidden sm:inline">Sign Out</span>
+                </button>
+            </div>
+        </header>
+
+        <!-- Dynamic Ngrok / Webhook Alert Banner (Logged In Only) -->
+        <div id="webhook-banner" class="hidden px-5 py-2.5 bg-blue-950/40 border-b border-blue-900/40 text-xs text-blue-300 flex items-center justify-between">
+            <div class="truncate mr-2 flex items-center gap-1.5">
+                <span class="inline-block w-1.5 h-1.5 rounded-full bg-blue-400"></span>
+                <span class="font-medium text-blue-200">Inbound Webhook:</span>
+                <span id="banner-webhook-url" class="font-mono text-[11px] text-blue-400 truncate">Loading...</span>
+            </div>
+            <button onclick="copyWebhookUrl()" class="px-2 py-1 rounded bg-blue-800/50 hover:bg-blue-700 text-blue-200 text-[11px] font-medium transition whitespace-nowrap">
+                Copy Webhook
+            </button>
+        </div>
+
+        <!-- ======================================================== -->
+        <!-- VIEW 1: LOGIN VIEW                                      -->
+        <!-- ======================================================== -->
+        <div id="login-view" class="p-6 sm:p-8 space-y-6">
+            <div class="text-center space-y-2">
+                <h2 class="text-2xl font-bold text-white">Connect Your Account</h2>
+                <p class="text-sm text-gray-400">Sign in with your Twilio credentials to make outbound calls and receive inbound calls like a softphone.</p>
+            </div>
+
+            <form onsubmit="event.preventDefault(); login();" class="space-y-4">
+                <div>
+                    <label class="block text-xs font-semibold uppercase tracking-wider mb-1.5 text-gray-300">Account SID</label>
+                    <input type="text" id="sid" required class="w-full p-3 rounded-xl bg-gray-800/90 border border-gray-700 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 focus:outline-none text-white text-sm font-mono transition" placeholder="ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" autocomplete="username">
                 </div>
-                <button type="submit" id="login-btn" class="w-full py-3 mt-6 bg-blue-600 hover:bg-blue-700 rounded-lg font-bold transition-all transform hover:scale-[1.02]">
-                    Sign In
+                <div>
+                    <label class="block text-xs font-semibold uppercase tracking-wider mb-1.5 text-gray-300">Auth Token</label>
+                    <input type="password" id="token" required class="w-full p-3 rounded-xl bg-gray-800/90 border border-gray-700 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 focus:outline-none text-white text-sm font-mono transition" placeholder="Your Twilio Auth Token" autocomplete="current-password">
+                </div>
+                <div class="grid grid-cols-2 gap-4">
+                    <div>
+                        <label class="block text-xs font-semibold uppercase tracking-wider mb-1.5 text-gray-400">Region (Optional)</label>
+                        <input type="text" id="region" class="w-full p-3 rounded-xl bg-gray-800/90 border border-gray-700 focus:border-blue-500 focus:outline-none text-white text-sm font-mono transition" placeholder="e.g. ie1, us1">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold uppercase tracking-wider mb-1.5 text-gray-400">Edge (Optional)</label>
+                        <input type="text" id="edge" class="w-full p-3 rounded-xl bg-gray-800/90 border border-gray-700 focus:border-blue-500 focus:outline-none text-white text-sm font-mono transition" placeholder="e.g. dublin, ashburn">
+                    </div>
+                </div>
+
+                <button type="submit" id="login-btn" class="w-full py-3.5 mt-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 rounded-xl font-bold text-white shadow-lg shadow-blue-600/30 transition transform active:scale-[0.99] flex items-center justify-center gap-2">
+                    <span>Sign In to Softphone</span>
                 </button>
             </form>
-            <p id="login-error" class="text-red-400 text-sm text-center hidden mb-2"></p>
+            <p id="login-error" class="text-red-400 text-sm text-center hidden p-3 rounded-xl bg-red-950/40 border border-red-900/50"></p>
         </div>
 
-        <!-- Dashboard / Call View -->
-        <div id="call-view" class="hidden space-y-6">
-            
-            <!-- Caller ID Selection -->
-            <div>
-                <label class="block text-sm font-medium mb-1 text-gray-400">Caller ID (From)</label>
-                <select id="caller-id-select" class="w-full p-3 rounded bg-gray-700 border border-gray-600 text-white focus:outline-none">
-                    <option>Loading...</option>
-                </select>
+        <!-- ======================================================== -->
+        <!-- VIEW 2: LOGGED-IN DASHBOARD                             -->
+        <!-- ======================================================== -->
+        <div id="dashboard-view" class="hidden flex flex-col">
+
+            <!-- MODE SELECTOR (User Chooses: Both, Outbound, or Inbound) -->
+            <div class="px-5 pt-3 pb-3 bg-gray-900/90 border-b border-gray-800">
+                <div class="flex items-center justify-between text-xs mb-2">
+                    <span class="font-semibold uppercase tracking-wider text-gray-400">Call Mode</span>
+                    <span id="active-mode-tag" class="text-[11px] font-medium text-blue-400 bg-blue-950/60 px-2 py-0.5 rounded-full border border-blue-800/50">
+                        Inbound & Outbound Active
+                    </span>
+                </div>
+                <div class="grid grid-cols-3 gap-1.5 bg-gray-950 p-1.5 rounded-2xl border border-gray-800">
+                    <button onclick="setCallMode('both')" id="mode-btn-both" class="py-2 px-2.5 rounded-xl text-xs transition flex items-center justify-center gap-1.5 mode-btn-active">
+                        <span>🔄</span> <span>Both</span>
+                    </button>
+                    <button onclick="setCallMode('outbound')" id="mode-btn-outbound" class="py-2 px-2.5 rounded-xl text-xs transition flex items-center justify-center gap-1.5 mode-btn-inactive">
+                        <span>📤</span> <span>Outbound</span>
+                    </button>
+                    <button onclick="setCallMode('inbound')" id="mode-btn-inbound" class="py-2 px-2.5 rounded-xl text-xs transition flex items-center justify-center gap-1.5 mode-btn-inactive">
+                        <span>📥</span> <span>Inbound</span>
+                    </button>
+                </div>
             </div>
 
-            <!-- Display -->
-            <div class="bg-gray-900 p-4 rounded-xl border border-gray-700 mb-4">
-                <input type="text" id="phone-display" class="w-full bg-transparent text-right text-3xl font-mono focus:outline-none tracking-widest" placeholder="" >
-                <div id="status-bar" class="text-right text-xs text-gray-500 h-4 mt-1">Ready</div>
+            <!-- Global Toast / Banner Message -->
+            <div id="toast" class="hidden mx-4 mt-3 p-3 rounded-xl text-xs font-medium border flex items-center justify-between transition-all">
+                <span id="toast-text">Notification message</span>
+                <button onclick="hideToast()" class="text-gray-400 hover:text-white ml-2 text-sm">✕</button>
             </div>
 
-            <!-- Dialpad -->
-            <div class="grid grid-cols-3 gap-4 mb-4 place-items-center">
-                <button class="dial-btn" onclick="press('1')">1</button>
-                <button class="dial-btn" onclick="press('2')">2</button>
-                <button class="dial-btn" onclick="press('3')">3</button>
-                <button class="dial-btn" onclick="press('4')">4</button>
-                <button class="dial-btn" onclick="press('5')">5</button>
-                <button class="dial-btn" onclick="press('6')">6</button>
-                <button class="dial-btn" onclick="press('7')">7</button>
-                <button class="dial-btn" onclick="press('8')">8</button>
-                <button class="dial-btn" onclick="press('9')">9</button>
-                <button class="dial-btn" onclick="press('*')">*</button>
-                <button class="dial-btn" onclick="press('0')">0</button>
-                <button class="dial-btn" onclick="press('#')">#</button>
+            <!-- ==================================================== -->
+            <!-- SECTION A: INBOUND RECEIVER MODULE CARD              -->
+            <!-- (Visible in 'both' and 'inbound' modes)               -->
+            <!-- ==================================================== -->
+            <div id="inbound-receiver-panel" class="p-5 sm:p-6 pb-2 space-y-3">
+                <div class="bg-gradient-to-r from-gray-900 via-gray-800/70 to-gray-900 p-4 rounded-2xl border border-gray-700/80 shadow-md space-y-3">
+                    <div class="flex items-center justify-between">
+                        <div class="flex items-center gap-2">
+                            <span class="w-2.5 h-2.5 rounded-full bg-green-500 animate-ping inline-block"></span>
+                            <h3 class="font-bold text-sm text-white">Inbound Softphone Receiver</h3>
+                        </div>
+                        <button onclick="testIncomingRing()" title="Test how the softphone rings" class="px-2.5 py-1 rounded-xl bg-gray-700/80 hover:bg-gray-600 text-gray-200 text-xs font-medium transition flex items-center gap-1">
+                            <span>🔔</span> <span>Test Ring</span>
+                        </button>
+                    </div>
+
+                    <div class="space-y-1.5">
+                        <div class="flex items-center justify-between text-xs">
+                            <label class="text-gray-400 font-medium">Listening on Twilio Number:</label>
+                            <span id="inbound-status-badge" class="font-semibold text-[11px] text-green-400 bg-green-950/80 px-2 py-0.5 rounded-full border border-green-800/80">
+                                🟢 Ready
+                            </span>
+                        </div>
+                        <select id="inbound-number-select" onchange="onInboundNumberChange()" class="w-full p-2.5 rounded-xl bg-gray-950 border border-gray-700 text-white text-xs font-mono focus:outline-none focus:border-blue-500 transition">
+                            <option value="">Loading Twilio Numbers...</option>
+                        </select>
+                    </div>
+
+                    <!-- Action: Redirect selected number to ngrok -->
+                    <div class="flex items-center gap-2 pt-1">
+                        <button onclick="redirectSelectedNumber()" id="redirect-inbound-btn" class="flex-1 py-2 px-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs shadow-md shadow-blue-600/20 transition flex items-center justify-center gap-1.5">
+                            <span>⚡</span> <span>Redirect Calls to this Softphone</span>
+                        </button>
+                        <button onclick="redirectAllNumbers()" title="Redirect all numbers on your account to this softphone" class="py-2 px-3 rounded-xl bg-gray-800 hover:bg-gray-700 text-gray-300 font-semibold text-xs transition">
+                            Redirect All
+                        </button>
+                    </div>
+
+                    <p id="inbound-tip-text" class="text-[11px] text-gray-400 pt-1 leading-relaxed">
+                        Calls made to this Twilio number will ring right here in your browser.
+                    </p>
+                </div>
             </div>
 
-            <!-- Actions -->
-            <div class="grid grid-cols-2 gap-4">
-                <button onclick="makeCall()" id="call-btn" class="py-3 bg-green-600 hover:bg-green-700 rounded-full font-bold flex items-center justify-center transition-all">
-                    📞 Call
-                </button>
-                <button onclick="hangupCall()" id="hangup-btn" class="py-3 bg-red-600 hover:bg-red-700 rounded-full font-bold flex items-center justify-center transition-all opacity-50 cursor-not-allowed" disabled>
-                    ❌ End
-                </button>
+            <!-- ==================================================== -->
+            <!-- SECTION B: OUTBOUND CALLER / DIALER PANEL            -->
+            <!-- (Visible in 'both' and 'outbound' modes)             -->
+            <!-- ==================================================== -->
+            <div id="outbound-caller-panel" class="p-5 sm:p-6 space-y-4">
+
+                <!-- Active Call Control Card (Only visible when connected) -->
+                <div id="active-call-card" class="hidden p-5 rounded-2xl bg-gradient-to-b from-blue-950/60 to-gray-900 border border-blue-600/40 shadow-xl space-y-4">
+                    <div class="flex items-center justify-between">
+                        <div class="flex items-center gap-3">
+                            <div class="w-10 h-10 rounded-full bg-blue-500/20 text-blue-400 flex items-center justify-center text-lg animate-pulse">
+                                📞
+                            </div>
+                            <div>
+                                <div id="call-direction-label" class="text-xs uppercase tracking-wider font-semibold text-blue-400">Active Call</div>
+                                <div id="call-remote-number" class="text-lg font-mono font-bold text-white tracking-wide">+1...</div>
+                            </div>
+                        </div>
+                        <div class="text-right">
+                            <div id="call-timer" class="text-2xl font-mono font-bold text-green-400">00:00</div>
+                            <div id="call-status-sub" class="text-xs text-gray-400">Connecting...</div>
+                        </div>
+                    </div>
+
+                    <!-- In-Call Actions: Mute & End -->
+                    <div class="grid grid-cols-2 gap-3 pt-2 border-t border-gray-800">
+                        <button onclick="toggleMute()" id="mute-btn" class="py-2.5 px-4 rounded-xl bg-gray-800 hover:bg-gray-700 text-gray-200 border border-gray-700 font-semibold text-sm flex items-center justify-center gap-2 transition">
+                            <span id="mute-icon">🎤</span>
+                            <span id="mute-label">Mute Mic</span>
+                        </button>
+                        <button onclick="hangupCall()" class="py-2.5 px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-lg shadow-red-600/30 transition">
+                            <span>❌</span>
+                            <span>End Call</span>
+                        </button>
+                    </div>
+
+                    <div class="text-center text-[11px] text-gray-500">
+                        Tip: You can press keys on the dialpad below to send touch-tone DTMF digits.
+                    </div>
+                </div>
+
+                <!-- Caller ID Selection (Outbound) -->
+                <div class="space-y-1.5">
+                    <div class="flex items-center justify-between text-xs">
+                        <label class="font-semibold uppercase tracking-wider text-gray-400">Caller ID (From Number)</label>
+                        <span id="caller-id-status" class="text-[11px] text-gray-500">Outbound line</span>
+                    </div>
+                    <select id="caller-id-select" class="w-full p-3 rounded-xl bg-gray-800/90 border border-gray-700 text-white text-sm focus:outline-none focus:border-blue-500 transition font-mono">
+                        <option value="">Loading Twilio Numbers...</option>
+                    </select>
+                </div>
+
+                <!-- Dialpad Display -->
+                <div class="bg-gray-950 p-4 rounded-2xl border border-gray-800 shadow-inner">
+                    <div class="flex items-center justify-between">
+                        <input type="text" id="phone-display" class="w-full bg-transparent text-right text-2xl sm:text-3xl font-mono text-white focus:outline-none tracking-wider placeholder-gray-700" placeholder="+1234567890">
+                        <button onclick="backspace()" class="ml-2 text-gray-500 hover:text-gray-300 p-2 text-lg">⌫</button>
+                    </div>
+                    <div id="status-bar" class="text-right text-xs text-gray-500 h-4 mt-1 font-mono">Softphone Ready</div>
+                </div>
+
+                <!-- Dialpad Grid -->
+                <div class="grid grid-cols-3 gap-3 place-items-center max-w-xs mx-auto">
+                    <button class="dial-btn" onclick="press('1')">
+                        <span class="text-xl font-bold">1</span>
+                        <span class="text-[10px] text-gray-400 font-medium">⚬</span>
+                    </button>
+                    <button class="dial-btn" onclick="press('2')">
+                        <span class="text-xl font-bold">2</span>
+                        <span class="text-[10px] text-gray-400 font-medium">ABC</span>
+                    </button>
+                    <button class="dial-btn" onclick="press('3')">
+                        <span class="text-xl font-bold">3</span>
+                        <span class="text-[10px] text-gray-400 font-medium">DEF</span>
+                    </button>
+                    <button class="dial-btn" onclick="press('4')">
+                        <span class="text-xl font-bold">4</span>
+                        <span class="text-[10px] text-gray-400 font-medium">GHI</span>
+                    </button>
+                    <button class="dial-btn" onclick="press('5')">
+                        <span class="text-xl font-bold">5</span>
+                        <span class="text-[10px] text-gray-400 font-medium">JKL</span>
+                    </button>
+                    <button class="dial-btn" onclick="press('6')">
+                        <span class="text-xl font-bold">6</span>
+                        <span class="text-[10px] text-gray-400 font-medium">MNO</span>
+                    </button>
+                    <button class="dial-btn" onclick="press('7')">
+                        <span class="text-xl font-bold">7</span>
+                        <span class="text-[10px] text-gray-400 font-medium">PQRS</span>
+                    </button>
+                    <button class="dial-btn" onclick="press('8')">
+                        <span class="text-xl font-bold">8</span>
+                        <span class="text-[10px] text-gray-400 font-medium">TUV</span>
+                    </button>
+                    <button class="dial-btn" onclick="press('9')">
+                        <span class="text-xl font-bold">9</span>
+                        <span class="text-[10px] text-gray-400 font-medium">WXYZ</span>
+                    </button>
+                    <button class="dial-btn" onclick="press('*')">
+                        <span class="text-xl font-bold">*</span>
+                        <span class="text-[10px] text-gray-400 font-medium">+</span>
+                    </button>
+                    <button class="dial-btn" onclick="press('0')">
+                        <span class="text-xl font-bold">0</span>
+                        <span class="text-[10px] text-gray-400 font-medium">OPER</span>
+                    </button>
+                    <button class="dial-btn" onclick="press('#')">
+                        <span class="text-xl font-bold">#</span>
+                        <span class="text-[10px] text-gray-400 font-medium">⌗</span>
+                    </button>
+                </div>
+
+                <!-- Outbound Call Action Buttons -->
+                <div class="grid grid-cols-2 gap-3 pt-1">
+                    <button onclick="makeCall()" id="call-btn" class="py-3.5 bg-green-600 hover:bg-green-500 active:bg-green-700 text-white rounded-2xl font-bold flex items-center justify-center gap-2 shadow-lg shadow-green-600/30 transition transform active:scale-95">
+                        <span>📞</span>
+                        <span>Call Number</span>
+                    </button>
+                    <button onclick="hangupCall()" id="hangup-btn" disabled class="py-3.5 bg-red-600 hover:bg-red-500 active:bg-red-700 text-white rounded-2xl font-bold flex items-center justify-center gap-2 shadow-lg shadow-red-600/30 transition transform active:scale-95 opacity-50 cursor-not-allowed">
+                        <span>❌</span>
+                        <span>End Call</span>
+                    </button>
+                </div>
+
+                <div class="flex items-center justify-between text-xs text-gray-500 pt-1">
+                    <button onclick="clearDisplay()" class="hover:text-gray-300">Clear Display</button>
+                    <span>Twilio Voice SDK Active</span>
+                </div>
             </div>
 
-            <button onclick="clearDisplay()" class="w-full text-xs text-gray-500 hover:text-white mt-2">Clear Number</button>
+            <!-- ==================================================== -->
+            <!-- SECTION C: CALL ACTIVITY HISTORY                     -->
+            <!-- ==================================================== -->
+            <div class="p-5 sm:p-6 pt-2 border-t border-gray-800/80 space-y-3">
+                <div class="flex items-center justify-between">
+                    <h4 class="text-xs font-semibold uppercase tracking-wider text-gray-400">Recent Calls</h4>
+                    <button onclick="clearHistory()" class="text-xs text-red-400 hover:text-red-300">Clear Log</button>
+                </div>
+                <div id="call-history-list" class="space-y-1.5 max-h-48 overflow-y-auto">
+                    <div class="p-3 text-center text-gray-500 text-xs">No call activity recorded yet.</div>
+                </div>
+            </div>
+
         </div>
+
+        <!-- ======================================================== -->
+        <!-- INCOMING CALL MODAL / OVERLAY                            -->
+        <!-- ======================================================== -->
+        <div id="incoming-modal" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
+            <div class="w-full max-w-sm bg-gray-900 border border-green-500/50 rounded-3xl p-6 sm:p-8 text-center space-y-6 shadow-2xl ringing-pulse relative">
+                
+                <!-- Animated Ring Icon -->
+                <div class="w-20 h-20 rounded-full bg-green-500/20 text-green-400 mx-auto flex items-center justify-center text-3xl border border-green-500/40">
+                    <span class="animate-bounce">📞</span>
+                </div>
+
+                <div class="space-y-1.5">
+                    <div class="text-xs uppercase tracking-widest text-green-400 font-bold">Incoming Call</div>
+                    <div id="incoming-caller-number" class="text-2xl font-mono font-bold text-white tracking-wide">+1...</div>
+                    <div id="incoming-called-number" class="text-xs text-gray-400">to Twilio Softphone</div>
+                </div>
+
+                <!-- Accept / Decline Action Buttons -->
+                <div class="grid grid-cols-2 gap-4 pt-2">
+                    <button onclick="declineIncomingCall()" class="py-3.5 px-4 rounded-2xl bg-red-600 hover:bg-red-500 active:bg-red-700 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-red-600/40 transition transform active:scale-95">
+                        <span>❌</span>
+                        <span>Decline</span>
+                    </button>
+                    <button onclick="acceptIncomingCall()" class="py-3.5 px-4 rounded-2xl bg-green-600 hover:bg-green-500 active:bg-green-700 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-green-600/40 transition transform active:scale-95">
+                        <span>📞</span>
+                        <span>Answer</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+
     </div>
 
+    <!-- Script Logic -->
     <script>
-        let device;
-        let activeConnection;
+        // State variables
+        let device = null;
+        let activeConnection = null;
+        let incomingCallInstance = null;
+        let isMuted = false;
+        let callTimerInterval = null;
+        let callSeconds = 0;
+        let ringtoneAudioContext = null;
+        let ringtoneInterval = null;
+        let ringbackAudioContext = null;
+        let ringbackInterval = null;
+        let currentNumbers = [];
+        let publicInboundWebhookUrl = '';
+        let publicNgrokUrl = '';
+        let isTestCall = false;
+        let currentMode = 'both'; // 'both', 'outbound', 'inbound'
 
-        // --- Init ---
-        // Check if we are already logged in
+        // DTMF Audio frequencies for Web Audio API
+        const DTMF_FREQS = {
+            '1': [697, 1209], '2': [697, 1336], '3': [697, 1477],
+            '4': [770, 1209], '5': [770, 1336], '6': [770, 1477],
+            '7': [852, 1209], '8': [852, 1336], '9': [852, 1477],
+            '*': [941, 1209], '0': [941, 1336], '#': [941, 1477]
+        };
+
+        // --- Window Load & Init ---
         window.addEventListener('load', async () => {
+            renderHistory();
             try {
                 const res = await axios.get('/api/numbers');
-                if (res.data.numbers) {
-                    populateCallerIds(res.data.numbers);
-                    showCallView();
+                if (res.data && res.data.numbers) {
+                    currentNumbers = res.data.numbers;
+                    publicInboundWebhookUrl = res.data.inboundWebhookUrl || '';
+                    publicNgrokUrl = res.data.publicUrl || '';
+                    updateWebhookDisplay();
+                    populateNumbersUI(currentNumbers);
+                    showDashboardView();
                     setupDevice();
                 }
             } catch (e) {
-                // Not logged in, stay on login view
-                console.log("Not logged in");
+                console.log("No active session found.");
             }
         });
 
-        // --- UI Logic ---
-        function press(num) {
-             const display = document.getElementById('phone-display');
-             display.value += num;
+        // --- Call Mode Selector ---
+        function setCallMode(mode) {
+            currentMode = mode;
+            const modes = ['both', 'outbound', 'inbound'];
+            modes.forEach(m => {
+                const btn = document.getElementById(`mode-btn-${m}`);
+                if (m === mode) {
+                    btn.className = 'py-2 px-2.5 rounded-xl text-xs transition flex items-center justify-center gap-1.5 mode-btn-active';
+                } else {
+                    btn.className = 'py-2 px-2.5 rounded-xl text-xs transition flex items-center justify-center gap-1.5 mode-btn-inactive';
+                }
+            });
+
+            const inboundPanel = document.getElementById('inbound-receiver-panel');
+            const outboundPanel = document.getElementById('outbound-caller-panel');
+            const modeTag = document.getElementById('active-mode-tag');
+
+            if (mode === 'both') {
+                inboundPanel.classList.remove('hidden');
+                outboundPanel.classList.remove('hidden');
+                modeTag.innerText = "Inbound & Outbound Active";
+            } else if (mode === 'outbound') {
+                inboundPanel.classList.add('hidden');
+                outboundPanel.classList.remove('hidden');
+                modeTag.innerText = "Outbound Only Active";
+            } else if (mode === 'inbound') {
+                inboundPanel.classList.remove('hidden');
+                outboundPanel.classList.add('hidden');
+                modeTag.innerText = "Inbound Only Active";
+            }
+        }
+
+        // --- Web Audio: Ringtone for Incoming Calls ---
+        function startRingtone() {
+            stopRingtone();
+            try {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (!AudioCtx) return;
+                ringtoneAudioContext = new AudioCtx();
+                if (ringtoneAudioContext.state === 'suspended') ringtoneAudioContext.resume();
+
+                function playBurst() {
+                    if (!ringtoneAudioContext || ringtoneAudioContext.state === 'closed') return;
+                    const now = ringtoneAudioContext.currentTime;
+
+                    [440, 480].forEach(freq => {
+                        const osc = ringtoneAudioContext.createOscillator();
+                        const gain = ringtoneAudioContext.createGain();
+                        osc.type = 'sine';
+                        osc.frequency.setValueAtTime(freq, now);
+
+                        gain.gain.setValueAtTime(0.12, now);
+                        gain.gain.setValueAtTime(0.12, now + 0.4);
+                        gain.gain.setValueAtTime(0.0001, now + 0.45);
+                        gain.gain.setValueAtTime(0.12, now + 0.65);
+                        gain.gain.setValueAtTime(0.12, now + 1.1);
+                        gain.gain.exponentialRampToValueAtTime(0.0001, now + 1.25);
+
+                        osc.connect(gain);
+                        gain.connect(ringtoneAudioContext.destination);
+                        osc.start(now);
+                        osc.stop(now + 1.3);
+                    });
+                }
+
+                playBurst();
+                ringtoneInterval = setInterval(playBurst, 3200);
+            } catch (err) {
+                console.warn('Audio ringtone notice:', err);
+            }
+        }
+
+        function stopRingtone() {
+            if (ringtoneInterval) {
+                clearInterval(ringtoneInterval);
+                ringtoneInterval = null;
+            }
+            if (ringtoneAudioContext) {
+                try { ringtoneAudioContext.close(); } catch (e) {}
+                ringtoneAudioContext = null;
+            }
+        }
+
+        // --- Web Audio: Ringback Tone for Outbound Calls (User hears ringing in headset) ---
+        function startRingbackTone() {
+            stopRingbackTone();
+            try {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (!AudioCtx) return;
+                ringbackAudioContext = new AudioCtx();
+                if (ringbackAudioContext.state === 'suspended') ringbackAudioContext.resume();
+
+                function playRingPulse() {
+                    if (!ringbackAudioContext || ringbackAudioContext.state === 'closed') return;
+                    const now = ringbackAudioContext.currentTime;
+
+                    // Dual tone 440Hz + 480Hz phone ringback
+                    [440, 480].forEach(freq => {
+                        const osc = ringbackAudioContext.createOscillator();
+                        const gain = ringbackAudioContext.createGain();
+                        osc.type = 'sine';
+                        osc.frequency.setValueAtTime(freq, now);
+
+                        gain.gain.setValueAtTime(0.06, now);
+                        gain.gain.setValueAtTime(0.06, now + 1.8);
+                        gain.gain.exponentialRampToValueAtTime(0.0001, now + 2.0);
+
+                        osc.connect(gain);
+                        gain.connect(ringbackAudioContext.destination);
+                        osc.start(now);
+                        osc.stop(now + 2.0);
+                    });
+                }
+
+                playRingPulse();
+                ringbackInterval = setInterval(playRingPulse, 4000); // 2s ring + 2s silence
+            } catch (e) {
+                console.warn("Ringback audio notice:", e);
+            }
+        }
+
+        function stopRingbackTone() {
+            if (ringbackInterval) {
+                clearInterval(ringbackInterval);
+                ringbackInterval = null;
+            }
+            if (ringbackAudioContext) {
+                try { ringbackAudioContext.close(); } catch(e) {}
+                ringbackAudioContext = null;
+            }
+        }
+
+        // --- Web Audio: DTMF Touch Tones ---
+        function playDTMFTone(digit) {
+            const freqs = DTMF_FREQS[digit];
+            if (!freqs) return;
+            try {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (!AudioCtx) return;
+                const ctx = new AudioCtx();
+                const now = ctx.currentTime;
+
+                freqs.forEach(freq => {
+                    const osc = ctx.createOscillator();
+                    const gain = ctx.createGain();
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(freq, now);
+                    gain.gain.setValueAtTime(0.1, now);
+                    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.15);
+                    osc.connect(gain);
+                    gain.connect(ctx.destination);
+                    osc.start(now);
+                    osc.stop(now + 0.15);
+                });
+                setTimeout(() => { try { ctx.close(); } catch(e){} }, 200);
+            } catch(e) {}
+        }
+
+        // --- Desktop Notifications ---
+        function requestNotificationPermission() {
+            if ("Notification" in window) {
+                Notification.requestPermission().then(permission => {
+                    if (permission === "granted") {
+                        showToast("Notifications enabled for incoming calls!", "success");
+                    }
+                });
+            } else {
+                showToast("Desktop notifications not supported in this browser.", "info");
+            }
+        }
+
+        function notifyIncomingCall(caller, called) {
+            if ("Notification" in window && Notification.permission === "granted") {
+                try {
+                    new Notification("📞 Incoming Call", {
+                        body: `From: ${caller}\nTo: ${called}`,
+                        requireInteraction: true
+                    });
+                } catch (e) {}
+            }
+        }
+
+        // --- UI Utilities ---
+        function showToast(msg, type = "info") {
+            const toast = document.getElementById('toast');
+            const toastText = document.getElementById('toast-text');
+            toastText.innerText = msg;
+            toast.className = 'mx-4 mt-3 p-3 rounded-xl text-xs font-medium border flex items-center justify-between transition-all';
+            if (type === 'success') {
+                toast.classList.add('bg-green-950/60', 'border-green-800/80', 'text-green-300');
+            } else if (type === 'error') {
+                toast.classList.add('bg-red-950/60', 'border-red-800/80', 'text-red-300');
+            } else {
+                toast.classList.add('bg-blue-950/60', 'border-blue-800/80', 'text-blue-300');
+            }
+            toast.classList.remove('hidden');
+            setTimeout(() => { toast.classList.add('hidden'); }, 7000);
+        }
+
+        function hideToast() {
+            document.getElementById('toast').classList.add('hidden');
+        }
+
+        function setStatus(msg, state = "normal") {
+            document.getElementById('status-bar').innerText = msg;
+            const dot = document.getElementById('header-status-dot');
+            const text = document.getElementById('header-status-text');
+            text.innerText = msg;
+
+            if (state === "ready") {
+                dot.className = "w-2 h-2 rounded-full bg-green-500 inline-block";
+            } else if (state === "busy") {
+                dot.className = "w-2 h-2 rounded-full bg-blue-500 animate-ping inline-block";
+            } else if (state === "ringing") {
+                dot.className = "w-2 h-2 rounded-full bg-yellow-400 animate-pulse inline-block";
+            } else if (state === "error") {
+                dot.className = "w-2 h-2 rounded-full bg-red-500 inline-block";
+            } else {
+                dot.className = "w-2 h-2 rounded-full bg-gray-500 inline-block";
+            }
+        }
+
+        function updateWebhookDisplay() {
+            if (publicInboundWebhookUrl) {
+                document.getElementById('webhook-banner').classList.remove('hidden');
+                document.getElementById('banner-webhook-url').innerText = publicInboundWebhookUrl;
+            }
+        }
+
+        function copyWebhookUrl() {
+            if (publicInboundWebhookUrl) {
+                navigator.clipboard.writeText(publicInboundWebhookUrl);
+                showToast("Inbound webhook URL copied!", "success");
+            }
+        }
+
+        function press(digit) {
+            playDTMFTone(digit);
+            const display = document.getElementById('phone-display');
+            display.value += digit;
+
+            if (activeConnection) {
+                try {
+                    activeConnection.sendDigits(digit);
+                    setStatus(`Sent DTMF: ${digit}`, "busy");
+                } catch (e) {
+                    console.error("Failed to send DTMF:", e);
+                }
+            }
+        }
+
+        function backspace() {
+            const display = document.getElementById('phone-display');
+            display.value = display.value.slice(0, -1);
         }
 
         function clearDisplay() {
             document.getElementById('phone-display').value = '';
         }
 
-        function showCallView() {
+        function showDashboardView() {
             document.getElementById('login-view').classList.add('hidden');
-            document.getElementById('call-view').classList.remove('hidden');
+            document.getElementById('dashboard-view').classList.remove('hidden');
+            document.getElementById('header-actions').classList.remove('hidden');
         }
 
-        function populateCallerIds(numbers) {
-            const select = document.getElementById('caller-id-select');
-            select.innerHTML = '';
-            numbers.forEach(n => {
-                const opt = document.createElement('option');
-                opt.value = n.phoneNumber;
-                opt.text = `${n.friendlyName} (${n.phoneNumber})`;
-                select.appendChild(opt);
+        // --- Call Timer ---
+        function startCallTimer() {
+            callSeconds = 0;
+            document.getElementById('call-timer').innerText = "00:00";
+            if (callTimerInterval) clearInterval(callTimerInterval);
+            callTimerInterval = setInterval(() => {
+                callSeconds++;
+                const mins = String(Math.floor(callSeconds / 60)).padStart(2, '0');
+                const secs = String(callSeconds % 60).padStart(2, '0');
+                document.getElementById('call-timer').innerText = `${mins}:${secs}`;
+            }, 1000);
+        }
+
+        function stopCallTimer() {
+            if (callTimerInterval) {
+                clearInterval(callTimerInterval);
+                callTimerInterval = null;
+            }
+            return document.getElementById('call-timer').innerText;
+        }
+
+        // --- Call History Management ---
+        function getCallHistory() {
+            try {
+                return JSON.parse(localStorage.getItem('twilio_call_history') || '[]');
+            } catch(e) {
+                return [];
+            }
+        }
+
+        function saveCallHistory(entry) {
+            const history = getCallHistory();
+            history.unshift(entry);
+            if (history.length > 30) history.pop();
+            localStorage.setItem('twilio_call_history', JSON.stringify(history));
+            renderHistory();
+        }
+
+        function clearHistory() {
+            localStorage.removeItem('twilio_call_history');
+            renderHistory();
+            showToast("Call log cleared", "info");
+        }
+
+        function renderHistory() {
+            const list = document.getElementById('call-history-list');
+            const history = getCallHistory();
+            if (history.length === 0) {
+                list.innerHTML = `<div class="p-3 text-center text-gray-500 text-xs">No call activity recorded yet.</div>`;
+                return;
+            }
+
+            list.innerHTML = history.map(item => {
+                const isInbound = item.direction === 'inbound';
+                const isMissed = item.status === 'missed';
+                const icon = isMissed ? '⚠️' : (isInbound ? '📥' : '📤');
+                const color = isMissed ? 'text-yellow-400' : (isInbound ? 'text-green-400' : 'text-blue-400');
+                const label = isMissed ? 'Missed' : (isInbound ? 'Inbound' : 'Outbound');
+
+                return `
+                    <div class="p-2.5 bg-gray-800/60 border border-gray-700/60 rounded-xl flex items-center justify-between text-xs">
+                        <div class="flex items-center gap-2.5">
+                            <span>${icon}</span>
+                            <div>
+                                <span class="font-bold text-white font-mono">${item.number}</span>
+                                <span class="text-[11px] ${color} ml-1.5 font-medium">${label} • ${item.time}</span>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <span class="font-mono text-gray-400 text-[11px]">${item.duration || '00:00'}</span>
+                            <button onclick="redial('${item.number}')" class="px-2 py-0.5 rounded bg-gray-700 hover:bg-blue-600 text-white font-medium text-[11px] transition">
+                                Redial
+                            </button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function redial(number) {
+            document.getElementById('phone-display').value = number;
+            if (currentMode === 'inbound') {
+                setCallMode('both');
+            }
+        }
+
+        // --- Inbound & Outbound Number Population ---
+        function populateNumbersUI(numbers) {
+            const callerIdSelect = document.getElementById('caller-id-select');
+            const inboundSelect = document.getElementById('inbound-number-select');
+            callerIdSelect.innerHTML = '';
+            inboundSelect.innerHTML = '';
+
+            if (numbers.length === 0) {
+                callerIdSelect.innerHTML = '<option value="">No Twilio numbers found</option>';
+                inboundSelect.innerHTML = '<option value="">No Twilio numbers found</option>';
+                return;
+            }
+
+            numbers.forEach((n, idx) => {
+                const label = `${n.friendlyName || n.phoneNumber} (${n.phoneNumber})`;
+                
+                // Outbound Caller ID dropdown
+                const optOut = document.createElement('option');
+                optOut.value = n.phoneNumber;
+                optOut.text = label;
+                callerIdSelect.appendChild(optOut);
+
+                // Inbound Listening dropdown
+                const optIn = document.createElement('option');
+                optIn.value = n.sid;
+                optIn.setAttribute('data-phone', n.phoneNumber);
+                optIn.setAttribute('data-configured', n.isInboundConfigured ? 'true' : 'false');
+                const badge = n.isInboundConfigured ? ' [🟢 Softphone Redirect Active]' : ' [⚪ Not Redirected]';
+                optIn.text = `${label}${badge}`;
+                inboundSelect.appendChild(optIn);
             });
+
+            onInboundNumberChange();
         }
 
-        function setStatus(msg) {
-            document.getElementById('status-bar').innerText = msg;
+        function onInboundNumberChange() {
+            const inboundSelect = document.getElementById('inbound-number-select');
+            const selectedOpt = inboundSelect.options[inboundSelect.selectedIndex];
+            const badge = document.getElementById('inbound-status-badge');
+            const btn = document.getElementById('redirect-inbound-btn');
+            const tip = document.getElementById('inbound-tip-text');
+
+            if (!selectedOpt) return;
+
+            const isConfigured = selectedOpt.getAttribute('data-configured') === 'true';
+            const phone = selectedOpt.getAttribute('data-phone') || '';
+
+            if (isConfigured) {
+                badge.className = "font-semibold text-[11px] text-green-400 bg-green-950/80 px-2 py-0.5 rounded-full border border-green-800/80";
+                badge.innerText = "🟢 Redirect Active";
+                btn.className = "flex-1 py-2 px-3 rounded-xl bg-gray-800 hover:bg-gray-700 text-gray-200 font-semibold text-xs border border-gray-700 transition flex items-center justify-center gap-1.5";
+                btn.innerHTML = `<span>✓</span> <span>Redirect Active (Click to Re-apply)</span>`;
+                tip.innerHTML = `Calls to <strong class="text-white">${phone}</strong> will ring right here in your browser softphone.`;
+            } else {
+                badge.className = "font-semibold text-[11px] text-yellow-400 bg-yellow-950/80 px-2 py-0.5 rounded-full border border-yellow-800/80";
+                badge.innerText = "⚪ Not Redirected";
+                btn.className = "flex-1 py-2 px-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs shadow-md shadow-blue-600/20 transition flex items-center justify-center gap-1.5";
+                btn.innerHTML = `<span>⚡</span> <span>Redirect ${phone} to Softphone</span>`;
+                tip.innerHTML = `Click above to redirect calls from <strong class="text-white">${phone}</strong> to this softphone.`;
+            }
         }
 
-        // --- API & Twilio Logic ---
+        async function redirectSelectedNumber() {
+            const inboundSelect = document.getElementById('inbound-number-select');
+            const sid = inboundSelect.value;
+            if (!sid) return alert("Please select a Twilio number first.");
 
+            try {
+                showToast("Redirecting Twilio number to softphone...", "info");
+                const res = await axios.post('/api/inbound/configure', {
+                    phone_number_sid: sid,
+                    action: 'enable'
+                });
+                showToast(res.data.message, "success");
+                await refreshNumbers();
+            } catch (err) {
+                showToast("Error configuring number: " + (err.response?.data?.error || err.message), "error");
+            }
+        }
+
+        async function redirectAllNumbers() {
+            try {
+                showToast("Redirecting all numbers to softphone...", "info");
+                const res = await axios.post('/api/inbound/configure', {
+                    phone_number_sid: 'all',
+                    action: 'enable'
+                });
+                showToast(res.data.message, "success");
+                await refreshNumbers();
+            } catch (err) {
+                showToast("Error: " + (err.response?.data?.error || err.message), "error");
+            }
+        }
+
+        async function refreshNumbers() {
+            try {
+                const res = await axios.get('/api/numbers');
+                if (res.data) {
+                    currentNumbers = res.data.numbers || [];
+                    publicInboundWebhookUrl = res.data.inboundWebhookUrl || '';
+                    publicNgrokUrl = res.data.publicUrl || '';
+                    updateWebhookDisplay();
+                    populateNumbersUI(currentNumbers);
+                }
+            } catch (err) {
+                console.error("Failed to refresh numbers:", err);
+            }
+        }
+
+        // --- Test Ring ---
+        function testIncomingRing() {
+            isTestCall = true;
+            const inboundSelect = document.getElementById('inbound-number-select');
+            const selectedOpt = inboundSelect.options[inboundSelect.selectedIndex];
+            const phone = selectedOpt ? selectedOpt.getAttribute('data-phone') : 'Twilio Softphone';
+
+            document.getElementById('incoming-caller-number').innerText = "+1 (555) 019-2834";
+            document.getElementById('incoming-called-number').innerText = `to ${phone} (Test Incoming Call)`;
+            document.getElementById('incoming-modal').classList.remove('hidden');
+            startRingtone();
+        }
+
+        // --- Authentication ---
         async function login() {
-            const sid = document.getElementById('sid').value;
-            const token = document.getElementById('token').value;
+            const sid = document.getElementById('sid').value.trim();
+            const token = document.getElementById('token').value.trim();
+            const region = document.getElementById('region').value.trim();
+            const edge = document.getElementById('edge').value.trim();
             const btn = document.getElementById('login-btn');
             const err = document.getElementById('login-error');
 
             if (!sid || !token) return;
 
             btn.disabled = true;
-            btn.innerText = 'Verifying...';
+            btn.innerText = 'Verifying Twilio credentials...';
             err.classList.add('hidden');
 
             try {
-                const res = await axios.post('/api/login', { sid, token });
-                populateCallerIds(res.data.numbers);
-                showCallView();
+                const res = await axios.post('/api/login', { sid, token, region, edge });
+                currentNumbers = res.data.numbers || [];
+                publicInboundWebhookUrl = res.data.inboundWebhookUrl || '';
+                publicNgrokUrl = res.data.publicUrl || '';
+                updateWebhookDisplay();
+                populateNumbersUI(currentNumbers);
+                showDashboardView();
                 setupDevice();
             } catch (e) {
-                err.innerText = e.response?.data?.error || 'Login failed';
+                err.innerText = e.response?.data?.error || 'Login failed. Please verify credentials.';
                 err.classList.remove('hidden');
             } finally {
                 btn.disabled = false;
-                btn.innerText = 'Sign In';
+                btn.innerText = 'Sign In to Softphone';
             }
         }
 
+        async function logout() {
+            try { await axios.post('/api/logout'); } catch(e) {}
+            if (device) { device.destroy(); device = null; }
+            window.location.reload();
+        }
+
+        // --- Twilio Voice Device Setup ---
         async function setupDevice() {
-            setStatus('Initializing Device...');
+            setStatus('Connecting softphone...', 'normal');
+            const edgeInput = document.getElementById('edge') ? document.getElementById('edge').value.trim() : null;
+
             try {
                 const res = await axios.post('/api/token');
                 const token = res.data.token;
 
-                device = new Twilio.Device(token, {
+                const deviceOptions = {
                     codecPreferences: ['opus', 'pcmu'],
                     fakeLocalDTMF: true,
                     enableRingingState: true
-                });
+                };
+                if (edgeInput) {
+                    deviceOptions.edge = edgeInput;
+                }
 
-                // Register the device to receive calls (even if we mainly make them)
+                device = new Twilio.Device(token, deviceOptions);
+
+                // Register to make and receive calls
                 device.register();
 
                 device.on('registered', () => {
-                    console.log('Twilio Device Registered');
-                    setStatus('Device Ready');
+                    console.log('Twilio Softphone Registered');
+                    setStatus('Softphone Online (Ready for Inbound & Outbound)', 'ready');
                 });
 
                 device.on('error', (error) => {
-                    console.error('Twilio Error:', error);
-                    setStatus('Device Error: ' + error.message);
+                    console.error('Twilio Device Error:', error);
+                    setStatus('Device Error ' + (error.code || '') + ': ' + error.message, 'error');
+                    showToast('Twilio Device Error: ' + error.message, 'error');
                 });
 
-                // In v2, connect event gives us the Call object
-                device.on('connect', (call) => {
-                    console.log('Call established');
+                // Inbound Call Event
+                device.on('incoming', (call) => {
+                    console.log('Incoming Call Received:', call);
+                    incomingCallInstance = call;
+                    isTestCall = false;
+
+                    const caller = call.parameters.From || 'Unknown Caller';
+                    const called = call.customParameters?.get('calledNumber') || call.parameters.calledNumber || call.parameters.To || 'Twilio Softphone';
+
+                    document.getElementById('incoming-caller-number').innerText = caller;
+                    document.getElementById('incoming-called-number').innerText = `to ${called}`;
+                    document.getElementById('incoming-modal').classList.remove('hidden');
+
+                    setStatus(`Incoming Call from ${caller}...`, 'ringing');
+                    startRingtone();
+                    notifyIncomingCall(caller, called);
+
+                    call.on('cancel', () => {
+                        stopRingtone();
+                        document.getElementById('incoming-modal').classList.add('hidden');
+                        setStatus('Missed Call', 'normal');
+                        saveCallHistory({
+                            direction: 'inbound',
+                            status: 'missed',
+                            number: caller,
+                            time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                            duration: 'Missed'
+                        });
+                        incomingCallInstance = null;
+                        setTimeout(() => setStatus('Softphone Online', 'ready'), 3000);
+                    });
+
+                    call.on('reject', () => {
+                        stopRingtone();
+                        document.getElementById('incoming-modal').classList.add('hidden');
+                        incomingCallInstance = null;
+                    });
                 });
+
                 device.on('disconnect', () => {
                     activeConnection = null;
-                    setStatus('Call Ended');
-                    toggleButtons(false);
-                    setTimeout(() => setStatus('Ready'), 2000);
+                    stopRingbackTone();
+                    const duration = stopCallTimer();
+                    setStatus('Call Ended', 'normal');
+                    toggleInCallUI(false);
+                    setTimeout(() => setStatus('Softphone Online', 'ready'), 2500);
                 });
 
             } catch (e) {
-                console.error(e);
-                setStatus('Setup Failed. Check Console.');
+                console.error('Softphone setup failed:', e);
+                setStatus('Setup Failed. Check Console.', 'error');
             }
         }
 
-        async function makeCall() {
-            const to = document.getElementById('phone-display').value;
-            const callerId = document.getElementById('caller-id-select').value;
-            
-            if (!to) return alert('Enter a number first');
-            if (!device) return alert('Device not ready');
+        // --- Attend Incoming Call ---
+        function acceptIncomingCall() {
+            stopRingtone();
+            document.getElementById('incoming-modal').classList.add('hidden');
 
-            setStatus('Calling...');
-            
+            if (isTestCall) {
+                showToast("Test ring completed successfully! Your microphone and audio are working.", "success");
+                isTestCall = false;
+                return;
+            }
+
+            if (!incomingCallInstance) return;
+
+            const call = incomingCallInstance;
+            activeConnection = call;
+            incomingCallInstance = null;
+
+            call.accept();
+
+            const caller = call.parameters.From || 'Unknown Caller';
+            document.getElementById('call-direction-label').innerText = '📥 Inbound Call';
+            document.getElementById('call-remote-number').innerText = caller;
+            document.getElementById('call-status-sub').innerText = 'Connected';
+
+            document.getElementById('outbound-caller-panel').classList.remove('hidden');
+
+            setStatus('On Inbound Call', 'busy');
+            toggleInCallUI(true);
+            startCallTimer();
+
+            call.on('disconnect', () => {
+                activeConnection = null;
+                const duration = stopCallTimer();
+                setStatus('Inbound Call Ended', 'normal');
+                toggleInCallUI(false);
+                saveCallHistory({
+                    direction: 'inbound',
+                    status: 'completed',
+                    number: caller,
+                    time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                    duration: duration
+                });
+                setTimeout(() => setStatus('Softphone Online', 'ready'), 2000);
+            });
+
+            call.on('error', (err) => {
+                console.error('Inbound Call Error:', err);
+                setStatus('Call Error: ' + err.message, 'error');
+                toggleInCallUI(false);
+            });
+        }
+
+        // --- Decline Incoming Call ---
+        function declineIncomingCall() {
+            stopRingtone();
+            document.getElementById('incoming-modal').classList.add('hidden');
+
+            if (isTestCall) {
+                isTestCall = false;
+                return;
+            }
+
+            if (!incomingCallInstance) return;
+
+            const caller = incomingCallInstance.parameters?.From || 'Unknown';
+            incomingCallInstance.reject();
+            incomingCallInstance = null;
+            setStatus('Call Declined', 'normal');
+            saveCallHistory({
+                direction: 'inbound',
+                status: 'missed',
+                number: caller,
+                time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                duration: 'Declined'
+            });
+            setTimeout(() => setStatus('Softphone Online', 'ready'), 2000);
+        }
+
+        // --- Outbound Call ---
+        async function makeCall() {
+            const to = document.getElementById('phone-display').value.trim();
+            let callerId = document.getElementById('caller-id-select').value;
+
+            if (!to) return alert('Please enter a destination phone number to call.');
+            if (!device) return alert('Softphone device is not ready.');
+
+            // Fallback to first available Twilio number if callerId not selected
+            if (!callerId) {
+                const select = document.getElementById('caller-id-select');
+                if (select.options.length > 0 && select.options[0].value) {
+                    callerId = select.options[0].value;
+                    select.value = callerId;
+                }
+            }
+
+            // Start ringing audio feedback immediately so user hears call progress
+            startRingbackTone();
+            setStatus('Connecting & Ringing ' + to + '...', 'ringing');
+
             const params = {
                 To: to,
                 callerId: callerId
             };
 
-            const call = await device.connect({ params });
-            activeConnection = call;
+            try {
+                const call = await device.connect({ params });
+                activeConnection = call;
 
-            call.on('accept', () => {
-                setStatus('On Call');
-                toggleButtons(true);
-            });
+                document.getElementById('call-direction-label').innerText = '📤 Outbound Call';
+                document.getElementById('call-remote-number').innerText = to;
+                document.getElementById('call-status-sub').innerText = 'Ringing destination...';
 
-            call.on('disconnect', () => {
-                activeConnection = null;
-                setStatus('Call Ended');
-                toggleButtons(false);
-                setTimeout(() => setStatus('Ready'), 2000);
-            });
+                toggleInCallUI(true);
 
-            call.on('error', (err) => {
-                console.error('Call Error:', err);
-                setStatus('Call Error: ' + err.message);
-                toggleButtons(false);
-            });
+                // Fired when the destination phone is ringing
+                call.on('ringing', (hasEarlyMedia) => {
+                    console.log('Target phone is ringing. Early media:', hasEarlyMedia);
+                    setStatus('Ringing ' + to + '...', 'ringing');
+                    document.getElementById('call-status-sub').innerText = 'Ringing phone...';
+                    // If network carrier provides early media ringback, stop synthesized tone
+                    if (hasEarlyMedia) {
+                        stopRingbackTone();
+                    }
+                });
+
+                // Fired when the recipient answers the call
+                call.on('accept', () => {
+                    stopRingbackTone();
+                    console.log('Call answered by recipient');
+                    setStatus('On Call with ' + to, 'busy');
+                    document.getElementById('call-status-sub').innerText = 'Connected';
+                    startCallTimer();
+                });
+
+                call.on('disconnect', () => {
+                    stopRingbackTone();
+                    activeConnection = null;
+                    const duration = stopCallTimer();
+                    setStatus('Call Ended', 'normal');
+                    toggleInCallUI(false);
+                    saveCallHistory({
+                        direction: 'outbound',
+                        status: 'completed',
+                        number: to,
+                        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                        duration: duration
+                    });
+                    setTimeout(() => setStatus('Softphone Online', 'ready'), 2000);
+                });
+
+                call.on('error', (err) => {
+                    stopRingbackTone();
+                    console.error('Call Error:', err);
+                    const errorMsg = err.message || 'Call failed';
+                    const code = err.code ? ` (${err.code})` : '';
+                    setStatus(`Call Error${code}: ${errorMsg}`, 'error');
+                    showToast(`Call Failed: ${errorMsg}${code}`, 'error');
+                    toggleInCallUI(false);
+                });
+
+            } catch (err) {
+                stopRingbackTone();
+                console.error("Connect failed:", err);
+                setStatus('Failed to connect: ' + err.message, 'error');
+                showToast('Connection failed: ' + err.message, 'error');
+            }
         }
 
+        // --- Hangup Call ---
         function hangupCall() {
+            stopRingbackTone();
             if (activeConnection) {
+                activeConnection.disconnect();
+            } else if (device) {
                 device.disconnectAll();
             }
         }
 
-        function toggleButtons(onCall) {
+        // --- Mute / Unmute ---
+        function toggleMute() {
+            if (!activeConnection) return;
+            isMuted = !isMuted;
+            activeConnection.mute(isMuted);
+
+            const muteBtn = document.getElementById('mute-btn');
+            const muteIcon = document.getElementById('mute-icon');
+            const muteLabel = document.getElementById('mute-label');
+
+            if (isMuted) {
+                muteBtn.classList.add('bg-yellow-600', 'text-white', 'border-yellow-500');
+                muteBtn.classList.remove('bg-gray-800', 'text-gray-200');
+                muteIcon.innerText = '🔇';
+                muteLabel.innerText = 'Unmute Mic';
+                setStatus('Microphone Muted', 'busy');
+            } else {
+                muteBtn.classList.remove('bg-yellow-600', 'text-white', 'border-yellow-500');
+                muteBtn.classList.add('bg-gray-800', 'text-gray-200');
+                muteIcon.innerText = '🎤';
+                muteLabel.innerText = 'Mute Mic';
+                setStatus('Microphone Live', 'busy');
+            }
+        }
+
+        // --- Toggle In-Call UI Elements ---
+        function toggleInCallUI(onCall) {
             const callBtn = document.getElementById('call-btn');
             const hangupBtn = document.getElementById('hangup-btn');
-            
+            const activeCard = document.getElementById('active-call-card');
+
             if (onCall) {
+                activeCard.classList.remove('hidden');
                 callBtn.disabled = true;
                 callBtn.classList.add('opacity-50', 'cursor-not-allowed');
                 hangupBtn.disabled = false;
                 hangupBtn.classList.remove('opacity-50', 'cursor-not-allowed');
             } else {
+                activeCard.classList.add('hidden');
                 callBtn.disabled = false;
                 callBtn.classList.remove('opacity-50', 'cursor-not-allowed');
                 hangupBtn.disabled = true;
                 hangupBtn.classList.add('opacity-50', 'cursor-not-allowed');
+                isMuted = false;
+                const muteBtn = document.getElementById('mute-btn');
+                if (muteBtn) {
+                    muteBtn.classList.remove('bg-yellow-600', 'text-white', 'border-yellow-500');
+                    muteBtn.classList.add('bg-gray-800', 'text-gray-200');
+                    document.getElementById('mute-icon').innerText = '🎤';
+                    document.getElementById('mute-label').innerText = 'Mute Mic';
+                }
             }
         }
-
     </script>
 </body>
 </html>

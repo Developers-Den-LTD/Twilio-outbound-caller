@@ -3,9 +3,9 @@ import sys
 import threading
 import time
 import webview
-from flask import Flask, render_template, request, jsonify, session
+from flask import Flask, render_template, request, jsonify, session, redirect
 from twilio.rest import Client
-from twilio.twiml.voice_response import VoiceResponse, Dial
+from twilio.twiml.voice_response import VoiceResponse, Dial, Client as TwimlClient
 from twilio.jwt.access_token import AccessToken
 from twilio.jwt.access_token.grants import VoiceGrant
 from pyngrok import ngrok
@@ -14,7 +14,6 @@ from pyngrok import ngrok
 def resource_path(relative_path):
     """ Get absolute path to resource, works for dev and for PyInstaller """
     try:
-        # PyInstaller creates a temp folder and stores path in _MEIPASS
         base_path = sys._MEIPASS
     except Exception:
         base_path = os.path.abspath(".")
@@ -26,15 +25,84 @@ app = Flask(__name__,
 
 app.secret_key = os.urandom(24)
 
-# Helper to get Twilio client from session
+public_url = ""
+CLIENT_IDENTITY = 'browser_user'
+LAST_CALLER_ID = None
+
+
 def get_twilio_client():
     if 'account_sid' in session and 'auth_token' in session:
-        return Client(session['account_sid'], session['auth_token'])
+        kwargs = {}
+        if session.get('region'):
+            kwargs['region'] = session.get('region')
+        if session.get('edge'):
+            kwargs['edge'] = session.get('edge')
+        return Client(session['account_sid'], session['auth_token'], **kwargs)
     return None
+
+
+def get_base_url():
+    global public_url
+
+    try:
+        if request and hasattr(request, 'host') and request.host and 'ngrok' in request.host:
+            return f"https://{request.host}/"
+    except Exception:
+        pass
+
+    if public_url:
+        url = public_url
+        if not url.endswith('/'):
+            url += '/'
+        return url
+
+    try:
+        tunnels = ngrok.get_tunnels()
+        for t in tunnels:
+            if t.proto == 'https':
+                public_url = t.public_url
+                break
+        if not public_url and tunnels:
+            public_url = tunnels[0].public_url
+    except Exception:
+        pass
+
+    if public_url:
+        url = public_url
+        if not url.endswith('/'):
+            url += '/'
+        return url
+
+    try:
+        if request and hasattr(request, 'host_url'):
+            url = request.host_url
+            if 'ngrok' in url and url.startswith('http://'):
+                url = 'https://' + url[len('http://'):]
+            if not url.endswith('/'):
+                url += '/'
+            return url
+    except Exception:
+        pass
+
+    return "http://localhost:5000/"
+
 
 @app.route('/')
 def index():
     return render_template('index.html')
+
+
+@app.route('/api/status', methods=['GET'])
+def get_status():
+    base_url = get_base_url()
+    return jsonify({
+        'status': 'online',
+        'publicUrl': base_url.rstrip('/'),
+        'inboundWebhookUrl': f"{base_url}voice/inbound",
+        'voiceWebhookUrl': f"{base_url}voice",
+        'isLoggedIn': bool('account_sid' in session and 'auth_token' in session)
+    })
+
 
 @app.route('/api/numbers', methods=['GET'])
 def get_numbers():
@@ -43,41 +111,114 @@ def get_numbers():
         return jsonify({'error': 'Unauthorized'}), 401
     
     try:
-        numbers = client.incoming_phone_numbers.list(limit=20)
-        formatted_numbers = [{'phoneNumber': n.phone_number, 'friendlyName': n.friendly_name} for n in numbers]
-        return jsonify({'numbers': formatted_numbers})
+        base_url = get_base_url()
+        inbound_target_url = f"{base_url}voice/inbound"
+
+        numbers = client.incoming_phone_numbers.list(limit=50)
+        formatted_numbers = []
+        for n in numbers:
+            voice_url = n.voice_url or ''
+            is_configured = False
+            if voice_url:
+                clean_target = inbound_target_url.rstrip('/')
+                clean_voice = voice_url.rstrip('/')
+                if clean_voice == clean_target or clean_voice.endswith('/voice/inbound'):
+                    is_configured = True
+
+            formatted_numbers.append({
+                'sid': n.sid,
+                'phoneNumber': n.phone_number,
+                'friendlyName': n.friendly_name,
+                'voiceUrl': voice_url,
+                'voiceMethod': n.voice_method,
+                'isInboundConfigured': is_configured
+            })
+
+        if formatted_numbers:
+            global LAST_CALLER_ID
+            LAST_CALLER_ID = formatted_numbers[0]['phoneNumber']
+
+        return jsonify({
+            'numbers': formatted_numbers,
+            'publicUrl': base_url.rstrip('/'),
+            'inboundWebhookUrl': inbound_target_url
+        })
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
+
 @app.route('/api/login', methods=['POST'])
 def login():
-    data = request.json
+    data = request.json or {}
     sid = data.get('sid')
     token = data.get('token')
+    region = data.get('region')
+    edge = data.get('edge')
 
     if not sid or not token:
         return jsonify({'error': 'Missing credentials'}), 400
 
     try:
-        client = Client(sid, token)
+        kwargs = {}
+        if region: kwargs['region'] = region
+        if edge: kwargs['edge'] = edge
+        client = Client(sid, token, **kwargs)
         account = client.api.accounts(sid).fetch()
         
         if account.status == 'suspended':
              return jsonify({'error': 'Account is suspended'}), 401
 
-        new_key = client.new_keys.create(friendly_name='TwilioDesktop Session')
+        new_key = client.new_keys.create(friendly_name='TwilioDesktopSoftphone Session')
         
         session['account_sid'] = sid
         session['auth_token'] = token
         session['api_key_sid'] = new_key.sid
         session['api_key_secret'] = new_key.secret
-        
-        numbers = client.incoming_phone_numbers.list(limit=20)
-        formatted_numbers = [{'phoneNumber': n.phone_number, 'friendlyName': n.friendly_name} for n in numbers]
+        session['region'] = region
+        session['edge'] = edge
 
-        return jsonify({'message': 'Login successful', 'numbers': formatted_numbers})
+        base_url = get_base_url()
+        inbound_target_url = f"{base_url}voice/inbound"
+        
+        numbers = client.incoming_phone_numbers.list(limit=50)
+        formatted_numbers = []
+        for n in numbers:
+            voice_url = n.voice_url or ''
+            is_configured = False
+            if voice_url:
+                clean_target = inbound_target_url.rstrip('/')
+                clean_voice = voice_url.rstrip('/')
+                if clean_voice == clean_target or clean_voice.endswith('/voice/inbound'):
+                    is_configured = True
+
+            formatted_numbers.append({
+                'sid': n.sid,
+                'phoneNumber': n.phone_number,
+                'friendlyName': n.friendly_name,
+                'voiceUrl': voice_url,
+                'voiceMethod': n.voice_method,
+                'isInboundConfigured': is_configured
+            })
+
+        if formatted_numbers:
+            global LAST_CALLER_ID
+            LAST_CALLER_ID = formatted_numbers[0]['phoneNumber']
+
+        return jsonify({
+            'message': 'Login successful',
+            'numbers': formatted_numbers,
+            'publicUrl': base_url.rstrip('/'),
+            'inboundWebhookUrl': inbound_target_url
+        })
     except Exception as e:
         return jsonify({'error': str(e)}), 401
+
+
+@app.route('/api/logout', methods=['POST'])
+def logout():
+    session.clear()
+    return jsonify({'message': 'Logged out successfully'})
+
 
 @app.route('/api/token', methods=['POST'])
 def token():
@@ -85,35 +226,36 @@ def token():
     if not client:
         return jsonify({'error': 'Unauthorized'}), 401
     
-    # In desktop app, we MUST use the ngrok URL for Twilio to reach us
-    global public_url
-    base_url = public_url + "/" if not public_url.endswith("/") else public_url
-    
-    app_name = "TwilioDesktopDialer"
+    base_url = get_base_url()
+    voice_url = f"{base_url}voice"
     
     try:
-        apps = client.applications.list(friendly_name=app_name, limit=1)
-        twiml_app_sid = None
-        
-        voice_url = f"{base_url}voice"
-        print(f"DEBUG: Calculated Voice URL: {voice_url}")
+        apps = client.applications.list(friendly_name="TwilioDesktopSoftphoneApp", limit=1)
+        if not apps:
+            apps = client.applications.list(friendly_name="TwilioDesktopDialer", limit=1)
 
+        twiml_app_sid = None
         if apps:
             twiml_app_sid = apps[0].sid
             apps[0].update(voice_method='POST', voice_url=voice_url)
         else:
             new_app = client.applications.create(
-                friendly_name=app_name,
+                friendly_name="TwilioDesktopSoftphoneApp",
                 voice_method='POST',
                 voice_url=voice_url
             )
             twiml_app_sid = new_app.sid
 
+        kwargs = {}
+        if session.get('region'):
+            kwargs['region'] = session.get('region')
+
         access_token = AccessToken(
             session['account_sid'],
             session['api_key_sid'],
             session['api_key_secret'],
-            identity='desktop_user'
+            identity=CLIENT_IDENTITY,
+            **kwargs
         )
         
         voice_grant = VoiceGrant(
@@ -122,53 +264,178 @@ def token():
         )
         access_token.add_grant(voice_grant)
 
-        return jsonify({'token': access_token.to_jwt()})
+        return jsonify({
+            'token': access_token.to_jwt(),
+            'identity': CLIENT_IDENTITY,
+            'twimlAppSid': twiml_app_sid,
+            'publicUrl': base_url.rstrip('/')
+        })
 
     except Exception as e:
         print(f"ERROR in /api/token: {e}")
         return jsonify({'error': str(e)}), 500
 
+
+@app.route('/api/inbound/configure', methods=['POST'])
+def configure_inbound():
+    client = get_twilio_client()
+    if not client:
+        return jsonify({'error': 'Unauthorized'}), 401
+
+    data = request.json or {}
+    phone_number_sid = data.get('phone_number_sid')
+    action = data.get('action', 'enable')
+
+    base_url = get_base_url()
+    inbound_url = f"{base_url}voice/inbound" if action == 'enable' else ""
+
+    try:
+        updated = []
+        if not phone_number_sid or phone_number_sid == 'all':
+            numbers = client.incoming_phone_numbers.list(limit=50)
+            for n in numbers:
+                n_updated = client.incoming_phone_numbers(n.sid).update(
+                    voice_url=inbound_url,
+                    voice_method='POST' if action == 'enable' else 'GET'
+                )
+                updated.append({
+                    'sid': n_updated.sid,
+                    'phoneNumber': n_updated.phone_number,
+                    'voiceUrl': n_updated.voice_url or '',
+                    'isInboundConfigured': (action == 'enable')
+                })
+        else:
+            n_updated = client.incoming_phone_numbers(phone_number_sid).update(
+                voice_url=inbound_url,
+                voice_method='POST' if action == 'enable' else 'GET'
+            )
+            updated.append({
+                'sid': n_updated.sid,
+                'phoneNumber': n_updated.phone_number,
+                'voiceUrl': n_updated.voice_url or '',
+                'isInboundConfigured': (action == 'enable')
+            })
+
+        message = (
+            f"Configured {len(updated)} number(s) to route inbound calls to {inbound_url}"
+            if action == 'enable'
+            else f"Reset webhook for {len(updated)} number(s)"
+        )
+        return jsonify({
+            'message': message,
+            'updated': updated,
+            'inboundWebhookUrl': inbound_url
+        })
+    except Exception as e:
+        print(f"ERROR in /api/inbound/configure: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/voice/inbound', methods=['GET', 'POST'])
+def voice_inbound():
+    if request.method == 'GET' and 'CallSid' not in request.args:
+        return redirect('/')
+
+    data = request.form.to_dict() if request.method == 'POST' else request.args.to_dict()
+    caller = data.get('From', 'Unknown Caller')
+    called = data.get('To', 'Twilio Softphone')
+    call_sid = data.get('CallSid', '')
+    print(f"DEBUG: /voice/inbound HIT. Inbound call from: {caller} to: {called} (CallSid: {call_sid})")
+
+    response = VoiceResponse()
+    dial = Dial(answer_on_bridge=True, caller_id=caller, timeout=30)
+
+    client_elem = TwimlClient()
+    client_elem.identity(CLIENT_IDENTITY)
+    client_elem.parameter(name='calledNumber', value=called)
+    client_elem.parameter(name='callerNumber', value=caller)
+    dial.append(client_elem)
+
+    response.append(dial)
+    response.say("The user is currently unavailable. Please try again later.", voice='Polly.Amy')
+    response.hangup()
+
+    return str(response), 200, {'Content-Type': 'text/xml'}
+
+
 @app.route('/voice', methods=['GET', 'POST'])
 def voice():
-    data = request.form.to_dict() if request.method == 'POST' else request.args.to_dict()
+    if request.method == 'GET' and 'CallSid' not in request.args and 'To' not in request.args:
+        return redirect('/')
+
+    data = request.values.to_dict()
+    print(f"DEBUG: /voice webhook HIT with data: {data}")
+
     response = VoiceResponse()
-    to_number = data.get('To')
-    caller_id = data.get('callerId')
-    
+
+    to_number = data.get('To') or data.get('to') or data.get('PhoneNumber')
+    caller_id = data.get('callerId') or data.get('CallerId')
+
+    if not caller_id or caller_id in ['undefined', 'null', ''] or caller_id.startswith('client:'):
+        global LAST_CALLER_ID
+        if LAST_CALLER_ID:
+            caller_id = LAST_CALLER_ID
+            print(f"DEBUG: Using fallback cached Caller ID: {caller_id}")
+
     if not to_number:
-        response.say("Invalid destination number.")
-        return str(response)
+        response.say("Please enter a destination phone number to call.", voice='Polly.Amy')
+        return str(response), 200, {'Content-Type': 'text/xml'}
 
-    dial = Dial(callerId=caller_id)
-    dial.number(to_number)
+    clean_to = to_number.strip().replace(" ", "").replace("-", "").replace("(", "").replace(")", "")
+    if not clean_to.startswith('+') and not clean_to.startswith('client:'):
+        clean_to = '+' + clean_to
+
+    print(f"DEBUG: Placing OUTBOUND call -> To: {clean_to}, CallerId: {caller_id}")
+    base_url = get_base_url()
+    dial = Dial(
+        caller_id=caller_id,
+        answer_on_bridge=True,
+        action=f"{base_url}voice/dial-status",
+        timeout=30
+    )
+    dial.number(clean_to)
     response.append(dial)
-    return str(response)
+    return str(response), 200, {'Content-Type': 'text/xml'}
 
-public_url = ""
+
+@app.route('/voice/dial-status', methods=['GET', 'POST'])
+def dial_status():
+    data = request.values.to_dict()
+    status = data.get('DialCallStatus', 'unknown')
+    call_sid = data.get('CallSid', '')
+    print(f"DEBUG: Outbound dial status callback: {status} (CallSid: {call_sid}). Full data: {data}")
+
+    response = VoiceResponse()
+    if status == 'busy':
+        response.say("The number you called is busy. Please try again later.", voice='Polly.Amy')
+    elif status == 'no-answer':
+        response.say("The number you called did not answer. Goodbye.", voice='Polly.Amy')
+    elif status == 'failed':
+        response.say("The call could not be completed. Please verify the destination number and your Twilio geographic permissions.", voice='Polly.Amy')
+
+    return str(response), 200, {'Content-Type': 'text/xml'}
+
 
 def run_flask():
     global public_url
     port = 5000
-    # Start ngrok
     try:
-        public_url = ngrok.connect(port).public_url
+        tunnel = ngrok.connect(port)
+        public_url = tunnel.public_url
         print(f" * Ngrok Tunnel: {public_url}")
+        print(f" * Inbound Voice Webhook URL: {public_url}/voice/inbound")
     except Exception as e:
         print(f"Error starting ngrok: {e}")
-        # If ngrok fails, we might still want to run locally for testing, 
-        # but Twilio won't work.
     
     app.run(port=port, debug=False, use_reloader=False)
 
+
 if __name__ == '__main__':
-    # Run Flask in a background thread
     t = threading.Thread(target=run_flask)
     t.daemon = True
     t.start()
 
-    # Wait a bit for Flask to start
     time.sleep(2)
 
-    # Create a GUI window pointing to the local Flask server
-    webview.create_window('Twilio Outbound Caller', 'http://127.0.0.1:5000')
+    webview.create_window('Twilio Softphone (Inbound & Outbound)', 'http://127.0.0.1:5000', width=540, height=840)
     webview.start()
