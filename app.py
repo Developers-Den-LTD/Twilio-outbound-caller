@@ -154,10 +154,8 @@ def login():
         return jsonify({'error': 'Missing credentials'}), 400
 
     try:
-        kwargs = {}
-        if region: kwargs['region'] = region
-        if edge: kwargs['edge'] = edge
-        client = Client(sid, token, **kwargs)
+        # Validate credentials by fetching the account
+        client = Client(sid, token)
         account = client.api.accounts(sid).fetch()
 
         if account.status == 'suspended':
@@ -169,35 +167,10 @@ def login():
         session['auth_token'] = token
         session['api_key_sid'] = new_key.sid
         session['api_key_secret'] = new_key.secret
-        session['region'] = region
-        session['edge'] = edge
-
-        base_url = get_base_url()
-        inbound_target_url = f"{base_url}voice/inbound"
-
-        numbers = client.incoming_phone_numbers.list(limit=50)
-        formatted_numbers = []
-        for n in numbers:
-            voice_url = n.voice_url or ''
-            is_configured = False
-            if voice_url:
-                clean_target = inbound_target_url.rstrip('/')
-                clean_voice = voice_url.rstrip('/')
-                if clean_voice == clean_target or clean_voice.endswith('/voice/inbound'):
-                    is_configured = True
-
-            formatted_numbers.append({
-                'sid': n.sid,
-                'phoneNumber': n.phone_number,
-                'friendlyName': n.friendly_name,
-                'voiceUrl': voice_url,
-                'voiceMethod': n.voice_method,
-                'isInboundConfigured': is_configured
-            })
-
-        if formatted_numbers:
-            global LAST_CALLER_ID
-            LAST_CALLER_ID = formatted_numbers[0]['phoneNumber']
+        
+        # Fetch incoming phone numbers (using the same client)
+        numbers = client.incoming_phone_numbers.list(limit=20)
+        formatted_numbers = [{'phoneNumber': n.phone_number, 'friendlyName': n.friendly_name} for n in numbers]
 
         return jsonify({
             'message': 'Login successful',
@@ -249,16 +222,13 @@ def token():
             )
             twiml_app_sid = new_app.sid
 
-        kwargs = {}
-        if session.get('region'):
-            kwargs['region'] = session.get('region')
-
+        # Generate Access Token using API Key
+        # AccessToken(account_sid, api_key_sid, api_key_secret, ...)
         access_token = AccessToken(
             session['account_sid'],
             session['api_key_sid'],
             session['api_key_secret'],
-            identity=CLIENT_IDENTITY,
-            **kwargs
+            identity='browser_user'
         )
 
         voice_grant = VoiceGrant(

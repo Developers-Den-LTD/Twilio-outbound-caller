@@ -101,9 +101,8 @@
                         <input type="text" id="edge" class="w-full p-3 rounded-xl bg-gray-800/90 border border-gray-700 focus:border-blue-500 focus:outline-none text-white text-sm font-mono transition" placeholder="e.g. dublin, ashburn">
                     </div>
                 </div>
-
-                <button type="submit" id="login-btn" class="w-full py-3.5 mt-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 rounded-xl font-bold text-white shadow-lg shadow-blue-600/30 transition transform active:scale-[0.99] flex items-center justify-center gap-2">
-                    <span>Sign In to Softphone</span>
+                <button type="submit" id="login-btn" class="w-full py-3 mt-6 bg-blue-600 hover:bg-blue-700 rounded-lg font-bold transition-all transform hover:scale-[1.02]">
+                    Sign In
                 </button>
             </form>
             <p id="login-error" class="text-red-400 text-sm text-center hidden p-3 rounded-xl bg-red-950/40 border border-red-900/50"></p>
@@ -886,10 +885,8 @@
 
         // --- Authentication ---
         async function login() {
-            const sid = document.getElementById('sid').value.trim();
-            const token = document.getElementById('token').value.trim();
-            const region = document.getElementById('region').value.trim();
-            const edge = document.getElementById('edge').value.trim();
+            const sid = document.getElementById('sid').value;
+            const token = document.getElementById('token').value;
             const btn = document.getElementById('login-btn');
             const err = document.getElementById('login-error');
 
@@ -900,13 +897,9 @@
             err.classList.add('hidden');
 
             try {
-                const res = await axios.post('/api/login', { sid, token, region, edge });
-                currentNumbers = res.data.numbers || [];
-                publicInboundWebhookUrl = res.data.inboundWebhookUrl || '';
-                publicNgrokUrl = res.data.publicUrl || '';
-                updateWebhookDisplay();
-                populateNumbersUI(currentNumbers);
-                showDashboardView();
+                const res = await axios.post('/api/login', { sid, token });
+                populateCallerIds(res.data.numbers);
+                showCallView();
                 setupDevice();
             } catch (e) {
                 err.innerText = e.response?.data?.error || 'Login failed. Please verify credentials.';
@@ -925,9 +918,7 @@
 
         // --- Twilio Voice Device Setup ---
         async function setupDevice() {
-            setStatus('Connecting softphone...', 'normal');
-            const edgeInput = document.getElementById('edge') ? document.getElementById('edge').value.trim() : null;
-
+            setStatus('Initializing Device...');
             try {
                 const res = await axios.post('/api/token');
                 const token = res.data.token;
